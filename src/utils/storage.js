@@ -25,12 +25,37 @@ export const shiftDateStr = (dateStr, deltaDays) => {
 
 // ─── Schema mapping ───────────────────────────────────────────────────────────
 
-const toSupabaseRow = (local, { includeCustomValues = true } = {}) => ({
+// The Supabase `shedding` column is boolean, but the check-in form stores a level
+// ('none' | 'light' | 'heavy'). Sending the string made every upsert fail, so map
+// it to a boolean and keep the exact level in custom_values.__shedding.
+const SHED_LEVELS = ['none', 'light', 'heavy'];
+const sheddingToBool = (v) => {
+  if (typeof v === 'boolean') return v;
+  if (v === 'none') return false;
+  if (v === 'light' || v === 'heavy') return true;
+  return null;
+};
+const sheddingFromRow = (row) => {
+  const level = row.custom_values?.__shedding;
+  if (SHED_LEVELS.includes(level)) return level;
+  if (row.shedding === true) return 'light';
+  if (row.shedding === false) return 'none';
+  return null;
+};
+
+const toSupabaseRow = (local, { includeCustomValues = true } = {}) => {
+  const shedLevel = SHED_LEVELS.includes(local.sheddingNoticed) ? local.sheddingNoticed : null;
+  const extra = {
+    ...(typeof local.water === 'number' ? { __water: local.water } : {}),
+    ...(shedLevel ? { __shedding: shedLevel } : {}),
+  };
+  const hasCustom = local.customValues && Object.keys(local.customValues).length > 0;
+  return {
   date: local.date,
   oral_minoxidil: local.oralMinoxidil ?? null,
   topical_minoxidil: local.topicalMinoxidil ?? null,
   red_light: local.redLightComb ?? null,
-  shedding: local.sheddingNoticed ?? null,
+  shedding: sheddingToBool(local.sheddingNoticed),
   cigarettes: typeof local.cigarettes === 'number' ? local.cigarettes : null,
   sleep: typeof local.sleep === 'number' ? local.sleep : null,
   stress: typeof local.stress === 'number' ? local.stress : null,
@@ -38,10 +63,11 @@ const toSupabaseRow = (local, { includeCustomValues = true } = {}) => ({
   dutasteride: local.dutasteride ?? null,
   // water intake has no dedicated Supabase column yet — rides on the existing
   // flexible custom_values JSONB blob under a reserved key to avoid a schema migration
-  ...(includeCustomValues && ((local.customValues && Object.keys(local.customValues).length > 0) || typeof local.water === 'number')
-    ? { custom_values: { ...(local.customValues || {}), ...(typeof local.water === 'number' ? { __water: local.water } : {}) } }
+  ...(includeCustomValues && (hasCustom || Object.keys(extra).length > 0)
+    ? { custom_values: { ...(local.customValues || {}), ...extra } }
     : {}),
-});
+  };
+};
 
 const fromSupabaseRow = (row) => ({
   oralMinoxidil: row.oral_minoxidil,
@@ -52,7 +78,7 @@ const fromSupabaseRow = (row) => ({
   stress: row.stress ?? null,
   water: row.custom_values?.__water ?? null,
   redLightComb: row.red_light,
-  sheddingNoticed: row.shedding,
+  sheddingNoticed: sheddingFromRow(row),
   notes: row.notes || '',
   date: row.date,
   savedAt: row.created_at,
